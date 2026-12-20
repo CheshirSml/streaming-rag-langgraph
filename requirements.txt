@@ -1,0 +1,20 @@
+# Базовый стек ML и LLM
+transformers>=4.46.0
+accelerate>=1.1.0
+safetensors>=0.4.5
+sentencepiece>=0.2.0
+
+# Агентский оркестратор и RAG (готовим окружение сразу под Этап 2)
+langgraph>=0.2.50
+langchain>=0.3.7
+langchain-community>=0.3.7
+langchain-huggingface>=0.1.2
+faiss-cpu>=1.9.0
+sentence-transformers>=3.3.0
+
+# Трекинг экспериментов и утилиты
+mlflow>=2.18.0
+pyyaml>=6.0.2
+tqdm>=4.67.0
+
+python-dotenv>=1.0.1
