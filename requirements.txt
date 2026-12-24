@@ -12,6 +12,9 @@ langchain-huggingface>=0.1.2
 faiss-cpu>=1.9.0
 sentence-transformers>=3.3.0
 
+# Интерактивный демо-стенд (Phase 4)
+gradio>=5.0.0
+
 # Трекинг экспериментов и утилиты
 mlflow>=2.18.0
 pyyaml>=6.0.2
