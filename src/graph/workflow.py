@@ -79,17 +79,25 @@ def build_streaming_rag_graph(
                 hook_handle.remove()
 
         nlls = list(state["nlls"])
+        token_nlls: list[float] | None = None
         if chunk_ids.shape[1] > 1:
             shift_logits = outputs.logits[:, :-1, :].contiguous()
             shift_labels = chunk_ids[:, 1:].contiguous()
-            loss = torch.nn.functional.cross_entropy(
+            # Per-token surprise (NLL): тот же тензор логитов, нулевая доп. стоимость
+            # относительно уже вычисляемого chunk-level loss
+            per_token_nll = torch.nn.functional.cross_entropy(
                 shift_logits.view(-1, shift_logits.size(-1)),
                 shift_labels.view(-1),
+                reduction="none",
             )
-            nlls.append(loss.item())
+            chunk_mean_nll = per_token_nll.mean().item()
+            nlls.append(chunk_mean_nll)
+            # Токен 0 чанка предсказан предыдущим шагом стрима; даём ему нейтральное
+            # среднее по чанку, чтобы трекер NLL остался выровнен с token_ids.
+            token_nlls = [chunk_mean_nll] + per_token_nll.tolist()
 
         # Сначала добавляем новые токены в трекер, затем обновляем их attention-важность и вытесняем
-        cache.track_tokens(chunk_ids)
+        cache.track_tokens(chunk_ids, token_nlls=token_nlls)
         if use_salience:
             cache.update_salience_scores(latest_attn["weights"])
             latest_attn["weights"] = None
