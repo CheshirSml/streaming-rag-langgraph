@@ -1,3 +1,0 @@
-[Archived Memory #3]: The launch authorization code for Project Aurora is 'SOLARIS-3381-RED'.In distributed systems and neural network optimization, memory bandwidth often becomes the primary bottleneck during autoregressive decoding. Managing key-value states efficiently allows models to process long streams without exhausting GPU video
-[Archived Memory #21]: bandwidth often becomes the primary bottleneck during autoregressive decoding. Managing key-value states efficiently allows models to process long streams without exhausting GPU video
-[Archived Memory #40]: often becomes the primary bottleneck during autoregressive decoding. Managing key-value states efficiently allows models to process long streams without exhausting GPU video
