@@ -2,22 +2,25 @@
 Phase 4 Stress Test: Multi-Needle Benchmark @ 30 000+ токенов.
 
 Дизайн:
-  - Поток ~30 500 токенов из повторяющегося filler-параграфа (как в этапах 1-3).
-  - 3 уникальные иглы (факта) вставлены на ~5% / ~35% / ~70% длины потока
-    (все три гарантированно выходят за пределы KV-окна 1024 токена).
+  - Поток >= 30 000 токенов из повторяющегося filler-параграфа.
+  - 3 уникальные иглы (факта) на ~5% / ~35% / ~70% длины потока, каждая
+    СТРОГО отделена от filler'а разделителями "\n\n" с обеих сторон, чтобы
+    чанки текста не склеивали иглу с filler-абзацами.
   - Окно: sink_size=4 + window_size=1020 = 1024 токена (~30x меньше документа).
-  - Стратегия: ATTENTION_GUIDED (keep_ratio=0.35), RAG top_k=3 (по чанку на иглу,
-    суммарно ~350 токенов контекста < лимита инъекции 510).
   - Каждый вопрос = полный прогон LangGraph-пайплайна (stream_ingest ->
     evict_to_rag -> retrieve_and_inject -> generate_response) с чистыми
-    cache/FAISS — как в run_benchmark_suite (этап 3).
+    cache/FAISS (как в run_benchmark_suite, этап 3).
 
-Ожидаемый результат: needle_accuracy = 1.0 (3/3) при пике VRAM ~6.3 GiB.
-Первый запуск стресс-теста: при провале просто фиксируем факт, без итераций.
+Запуск (Windows, venv проекта):
+  python stress_test_multineedle.py \
+      --run-name Stress_4_MultiNeedle_30k_FIFO_Control --strategy FIFO --keep-ratio 1.0
+  python stress_test_multineedle.py \
+      --run-name Stress_4_MultiNeedle_30k_AttentionGuided_v2 --strategy ATTENTION_GUIDED --keep-ratio 0.35
 """
 import os
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 
+import argparse
 import gc
 import math
 import time
@@ -52,17 +55,21 @@ QUESTIONS = [
 ]
 NEEDLE_FRACS = (0.05, 0.35, 0.70)
 TARGET_TOKENS = 30_500
+MIN_TOKENS = 30_000
 
 SINK_SIZE = 4
 WINDOW_SIZE = 1020
 CHUNK_SIZE = 256
 EVICT_FLUSH_THRESHOLD = 512
-KEEP_RATIO = 0.35
-TOP_K = 3
 
 
 def build_multineedle_stream(tokenizer):
-    """Собирает поток >= 30k токенов с иглами на заданных долях длины."""
+    """Собирает поток >= 30k токенов с иглами на заданных долях длины.
+
+    Каждая игла вставляется как ОТДЕЛЬНЫЙ абзац: "\n\n" + игла + "\n\n" —
+    так RecursiveCharacterTextSplitter не склеивает текст иглы с filler'ом
+    (дефект первой версии генератора, найденный на Stress_4 run 210dd997).
+    """
     filler_paragraph = (
         "In distributed systems and neural network optimization, memory bandwidth "
         "often becomes the primary bottleneck during autoregressive decoding. "
@@ -70,7 +77,8 @@ def build_multineedle_stream(tokenizer):
         "without exhausting GPU video memory. "
     )
     par_len = len(tokenizer(filler_paragraph, add_special_tokens=False).input_ids)
-    needle_lens = [len(tokenizer(n, add_special_tokens=False).input_ids) + 2 for n in NEEDLES]
+    # ~2 токена на каждый из двух разделителей "\n\n"
+    needle_lens = [len(tokenizer(n, add_special_tokens=False).input_ids) + 4 for n in NEEDLES]
 
     body_budget = TARGET_TOKENS - sum(needle_lens)
     n_pars = body_budget // par_len + 1
@@ -81,13 +89,13 @@ def build_multineedle_stream(tokenizer):
     needle_idx = 0
     for _ in range(n_pars):
         if needle_idx < len(NEEDLES) and used_tokens + par_len >= targets[needle_idx]:
-            segments.append("\n\n" + NEEDLES[needle_idx])
+            segments.append("\n\n" + NEEDLES[needle_idx] + "\n\n")
             used_tokens += needle_lens[needle_idx]
             needle_idx += 1
         segments.append(filler_paragraph)
         used_tokens += par_len
     while needle_idx < len(NEEDLES):
-        segments.append("\n\n" + NEEDLES[needle_idx])
+        segments.append("\n\n" + NEEDLES[needle_idx] + "\n\n")
         used_tokens += needle_lens[needle_idx]
         needle_idx += 1
 
@@ -97,8 +105,8 @@ def build_multineedle_stream(tokenizer):
     # связного текста (~2-3%). Добиваем чистым filler'ом до гарантированных 30k
     # (хвост потока — filler, позиции уже вставленных игл не меняются).
     measured = len(tokenizer(stream_text).input_ids)
-    if measured < 30_000:
-        deficit = 30_000 - measured
+    if measured < MIN_TOKENS:
+        deficit = MIN_TOKENS - measured
         extra_pars = deficit // par_len + 2
         segments.extend([filler_paragraph] * extra_pars)
         stream_text = "".join(segments)
@@ -115,13 +123,14 @@ def build_multineedle_stream(tokenizer):
     return stream_text, positions
 
 
-def run_stress_suite():
+def run_stress_suite(run_name: str, strategy: str, keep_ratio: float, top_k: int = 3):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     assert device == "cuda", "CUDA GPU не обнаружена!"
 
     mlflow.set_experiment("EfficientML_StreamingLLM_RAG")
     mlflow.langchain.autolog()
 
+    print(f"[Init] Стратегия={strategy} keep_ratio={keep_ratio} top_k={top_k}", flush=True)
     print("[Init] Загрузка LLM (Qwen2.5-3B-Instruct, bfloat16, cuda)...", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
     model = AutoModelForCausalLM.from_pretrained(
@@ -137,13 +146,13 @@ def run_stress_suite():
     stream_text, needle_positions = build_multineedle_stream(tokenizer)
     input_ids = tokenizer(stream_text, return_tensors="pt").input_ids.to(device)
     total_tokens = input_ids.shape[1]
-    assert total_tokens >= 30_000, f"Поток короче 30k токенов: {total_tokens}"
+    assert total_tokens >= MIN_TOKENS, f"Поток короче {MIN_TOKENS} токенов: {total_tokens}"
     pct = [round(p / total_tokens * 100, 1) for p in needle_positions]
     print(f"[Init] Поток: {total_tokens} токенов | Иглы на позициях "
           f"{needle_positions} токенов ({pct}%) | Окно: {SINK_SIZE + WINDOW_SIZE} "
           f"(x{total_tokens / (SINK_SIZE + WINDOW_SIZE):.0f} меньше документа)", flush=True)
 
-    with mlflow.start_run(run_name="Stress_4_MultiNeedle_30k_AttentionGuided"):
+    with mlflow.start_run(run_name=run_name):
         mlflow.log_params({
             "model_name": MODEL_NAME,
             "embedding_model": EMBEDDING_MODEL,
@@ -153,15 +162,23 @@ def run_stress_suite():
             "max_cache_len": SINK_SIZE + WINDOW_SIZE,
             "chunk_size": CHUNK_SIZE,
             "rag_enabled": True,
-            "eviction_strategy": "ATTENTION_GUIDED",
-            "keep_ratio": KEEP_RATIO,
-            "top_k": TOP_K,
+            "eviction_strategy": strategy,
+            "keep_ratio": keep_ratio,
+            "top_k": top_k,
             "total_stream_tokens": total_tokens,
             "stress_test": "multi_needle",
             "num_needles": len(NEEDLES),
             "needle_positions_tokens": str(needle_positions),
             "needle_positions_pct": str([round(p / total_tokens, 3) for p in needle_positions]),
             "evict_flush_threshold": EVICT_FLUSH_THRESHOLD,
+            # Константы гибридной salience (актуальны для ATTENTION_GUIDED)
+            "salience_metric": (
+                "hybrid_nll_lr_attention" if strategy == "ATTENTION_GUIDED" else "none"
+            ),
+            "nll_weight": 0.6,
+            "attn_weight": 0.4,
+            "local_dist_threshold": 16,
+            "sub_block_size": 64,
         })
 
         found: list[float] = []
@@ -196,10 +213,10 @@ def run_stress_suite():
                     "cursor": 0,
                     "chunk_size": CHUNK_SIZE,
                     "evict_flush_threshold": EVICT_FLUSH_THRESHOLD,
-                    "eviction_strategy": "ATTENTION_GUIDED",
-                    "keep_ratio": KEEP_RATIO,
+                    "eviction_strategy": strategy,
+                    "keep_ratio": keep_ratio,
                     "query": question,
-                    "top_k": TOP_K,
+                    "top_k": top_k,
                     "nlls": [],
                     "stream_elapsed_sec": 0.0,
                     "retrieval_latency_ms": 0.0,
@@ -268,10 +285,36 @@ def run_stress_suite():
         })
 
         print("\n================ ИТОГ СТРЕСС-ТЕСТА ================", flush=True)
+        print(f"Run: {run_name} | Стратегия: {strategy} | keep_ratio={keep_ratio}", flush=True)
         print(f"Найдено игл: {int(sum(found))}/3 | needle_accuracy={accuracy:.2f}", flush=True)
         print(f"Пик VRAM (макс по вопросам): {max(vram_peaks):.3f} GiB", flush=True)
         print(f"Средняя скорость стрима: {sum(stream_speeds) / len(stream_speeds):.1f} tok/s", flush=True)
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Multi-Needle 30k stress test")
+    parser.add_argument(
+        "--run-name",
+        default="Stress_4_MultiNeedle_30k_AttentionGuided",
+        help="Имя рана в MLflow",
+    )
+    parser.add_argument(
+        "--strategy",
+        default="ATTENTION_GUIDED",
+        choices=["FIFO", "ATTENTION_GUIDED"],
+        help="Стратегия вытеснения",
+    )
+    parser.add_argument("--keep-ratio", type=float, default=0.35, help="Доля выживших блоков для AG")
+    parser.add_argument("--top-k", type=int, default=3, help="Сколько чанков доставать из FAISS")
+    args = parser.parse_args()
+
+    run_stress_suite(
+        run_name=args.run_name,
+        strategy=args.strategy,
+        keep_ratio=args.keep_ratio,
+        top_k=args.top_k,
+    )
+
+
 if __name__ == "__main__":
-    run_stress_suite()
+    main()
