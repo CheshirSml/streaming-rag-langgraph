@@ -4,7 +4,6 @@ import torch
 from langgraph.graph import StateGraph, END
 
 from src.cache.streaming_cache import StreamingKVCache
-from src.memory.vector_store import EvictedMemoryStore
 
 
 class StreamingRAGState(TypedDict):
@@ -30,9 +29,14 @@ def build_streaming_rag_graph(
     model,
     tokenizer,
     cache: StreamingKVCache,
-    memory_store: EvictedMemoryStore,
+    memory_store,
 ):
-    """Собирает и компилирует StateGraph на базе LangGraph."""
+    """Собирает и компилирует StateGraph на базе LangGraph.
+
+    memory_store: EvictedMemoryStore (FIFO / Hybrid Salience) либо любой объект
+    с тем же интерфейсом (indexed_chunks_count, add_evicted_tokens, retrieve) —
+    например, no-op заглушка для режима Pure StreamingLLM в app.py.
+    """
     device = next(model.parameters()).device
 
     # Контейнер для захвата attention weights только последнего слоя через hook

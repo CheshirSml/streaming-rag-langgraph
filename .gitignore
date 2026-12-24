@@ -1,5 +1,13 @@
 # Secrets
 .env
 
-# Folders
+# Virtual environment
 .venv/
+
+# Local MLflow backend & experiment artifacts (каждый ран мутирует их; в git не хранить)
+mlflow.db
+mlruns/
+
+# Python cache
+__pycache__/
+*.pyc
