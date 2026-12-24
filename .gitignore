@@ -12,4 +12,3 @@ mlruns/
 __pycache__/
 *.pyc
 
-*.png
