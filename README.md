@@ -110,11 +110,11 @@ mlflow ui
   - Custom `StreamingKVCache` (`sink_size=4`, `window_size=1020`).
   - Verify constant VRAM footprint (< 7 GB) on 6k+ token streams and confirm expected "amnesia" (`needle_accuracy = 0.0`) on evicted facts.
   - MLflow experiment logging (`EfficientML_StreamingLLM_RAG`).
-- [ ] **Phase 2: LangGraph + FAISS Eviction & Retrieval Pipeline**
+- [x] **Phase 2: LangGraph + FAISS Eviction & Retrieval Pipeline**
   - Refactor `StreamingKVCache` into `src/cache/streaming_cache.py`.
   - Implement CPU-side `FAISS` memory manager (`src/memory/vector_store.py`).
   - Build cyclic `StateGraph` in `src/graph/workflow.py` to offload evicted tokens and inject top-$K$ retrieved chunks right after Attention Sinks before answering queries.
-- [ ] **Phase 3: Attention-Guided Eviction Strategy**
+- [x] **Phase 3: Attention-Guided Eviction Strategy**
   - Extract attention scores prior to eviction to filter low-salience filler chunks vs. high-salience factual chunks.
   - Benchmark `FIFO Eviction` vs. `Attention-Guided Eviction` in MLflow.
 - [ ] **Phase 4: Scaling Benchmarks & Visualization**
